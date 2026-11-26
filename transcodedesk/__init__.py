@@ -1,0 +1,1 @@
+"""Offline adapter-transcode middleware."""

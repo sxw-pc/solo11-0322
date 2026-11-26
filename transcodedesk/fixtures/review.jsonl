@@ -1,0 +1,7 @@
+{"operation":"review.policy","data":{"policy":"inspection","actor":"supervisor","reviewer":"auditor","pressure_max_pa":"400","time_max_us":400,"enum_max":1,"direction":"any","roundtrip":"witness_allowed"}}
+{"operation":"review.external","data":{"case":"lab-ok","policy":"inspection","actor":"supervisor","report":"report-lab-ok","risk":"normal","observations":{"pressure_pa":"-800/3","time_us":380,"enum_alternatives":1}}}
+{"operation":"review.decide","data":{"case":"lab-ok","actor":"auditor"}}
+{"operation":"review.external","data":{"case":"lab-time","policy":"inspection","actor":"supervisor","report":"report-lab-time","risk":"normal","observations":{"pressure_pa":0,"time_us":401,"enum_alternatives":0}}}
+{"operation":"review.decide","data":{"case":"lab-time","actor":"auditor"}}
+{"operation":"review.external","data":{"case":"lab-risk","policy":"inspection","actor":"supervisor","report":"report-lab-risk","risk":"high","observations":{"pressure_pa":0,"time_us":0,"enum_alternatives":0}}}
+{"operation":"review.decide","data":{"case":"lab-risk","actor":"auditor"}}

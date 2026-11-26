@@ -1,0 +1,7 @@
+{"operation":"evidence.vault","data":{"vault":"locker","actor":"custodian"}}
+{"operation":"evidence.capture","data":{"witness":"carrier","subject":"peer","vault":"locker","actor":"encoder","profile":"compact","original":{"pressure":2400,"time":1100,"state":"BYPASS"},"encoded":{"pressure":2,"time":2,"state":"OK"}}}
+{"operation":"evidence.capture","data":{"witness":"carrier","subject":"peer","vault":"locker","actor":"custodian","profile":"compact","original":{"pressure":2400,"time":1100,"state":"BYPASS"},"encoded":{"pressure":2,"time":2,"state":"OK"}}}
+{"operation":"evidence.grant","data":{"witness":"carrier","actor":"custodian","recipient":"custodian"}}
+{"operation":"evidence.grant","data":{"witness":"carrier","actor":"custodian","recipient":"auditor"}}
+{"operation":"evidence.revoke","data":{"witness":"carrier","actor":"custodian","reason":"damaged-media"}}
+{"operation":"evidence.grant","data":{"witness":"carrier","actor":"custodian","recipient":"reserve"}}
