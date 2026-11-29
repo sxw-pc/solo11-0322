@@ -1,9 +1,20 @@
-"""Apply independent loss budgets and require replayable reverse evidence for high risks."""
+"""Apply independent loss budgets and require replayable reverse evidence for high risks.
+
+Independent re-measurement: a high-risk case may cite a recorder's admitted
+completion.  The effective boundary is the real observation persisted in the
+recorder's own custody ledger and admitted by the desk (evidence.remeasure_admit),
+never the delivered file or its registration timestamps by themselves.  A
+completion that reaches the desk after the duty officer closed the round is
+still admissible when the capture was truly persisted; a case whose recorder
+only prepared the result stays held.  Each verdict keeps the request and seal
+so the exact observation can be replayed; a later revocation only holds
+future cases.
+"""
 from fractions import Fraction
 import json
 
 from .codec import make, profile_for
-from .evidence import binding
+from .evidence import DESK_TABLES, binding, create_tables
 from .model import canonical, check, choice, digest, fields, integer, row, text
 from .wire import EPOCH_LIMIT, RISK, external_loss, rational
 
@@ -70,7 +81,7 @@ def breaches(policy, losses):
     return exceeded
 
 
-def high_risk(db, case, policy, witness):
+def high_risk(db, case, policy, witness, remeasurement):
     if case["transcode"] is None:
         return "review_rejected", {"reason": "external_roundtrip_unavailable"}, None
     job = row(db, "SELECT * FROM transcodes WHERE id=?", (case["transcode"],))
@@ -82,25 +93,52 @@ def high_risk(db, case, policy, witness):
         return "review_accepted", {"mode": "native_roundtrip", "encoded": encoded, "reconstructed_hash": digest(reverse)}, None
     if policy["roundtrip"] == "native":
         return "review_rejected", {"reason": "native_roundtrip_required"}, None
-    if witness is None:
-        return "review_held", {"reason": "witness_required"}, None
+    if witness is not None:
+        profile = profile_for(db, job["profile"])
+        pair, reason = binding(db, witness, job, policy["reviewer"], policy["owner"], profile["owner"])
+        if pair is None:
+            return "review_held", {"reason": reason}, None
+        original, expected, seal = pair
+        encoded, _, measured = make(db, profile, original)
+        recorded = {r["axis"]: {name: r[name] for name in ("signed_error", "magnitude", "unit")}
+                    for r in db.execute("SELECT * FROM assessment_axes WHERE review_case=?", (case["id"],))}
+        check(encoded == expected and measured == recorded, "witness_roundtrip_inconsistent")
+        return "review_accepted", {"mode": "witness_roundtrip", "encoded": encoded,
+                                    "reconstructed_hash": digest(original), "seal": seal}, (witness,seal)
+    if remeasurement is not None:
+        return remeasure_roundtrip(db, case, job, policy, remeasurement)
+    return "review_held", {"reason": "witness_required"}, None
+
+
+def remeasure_roundtrip(db, case, job, policy, request):
+    create_tables(db, DESK_TABLES)
+    admission = db.execute("SELECT * FROM remeasure_admissions WHERE request=?", (request,)).fetchone()
+    if admission is None:
+        noticed = db.execute("SELECT 1 FROM remeasure_notices WHERE request=?", (request,)).fetchone()
+        return "review_held", {"reason": "remeasurement_pending" if noticed else "remeasurement_unknown"}, None
+    if db.execute("SELECT 1 FROM remeasure_revocations WHERE request=?", (request,)).fetchone() is not None:
+        return "review_held", {"reason": "remeasurement_revoked"}, None
     profile = profile_for(db, job["profile"])
-    pair, reason = binding(db, witness, job, policy["reviewer"], policy["owner"], profile["owner"])
-    if pair is None:
-        return "review_held", {"reason": reason}, None
-    original, expected, seal = pair
+    if admission["instrument"] in (policy["owner"], policy["reviewer"], profile["owner"]):
+        return "review_held", {"reason": "remeasurement_authority_missing"}, None
+    if admission["subject"] != job["id"] or admission["profile"] != job["profile"]:
+        return "review_held", {"reason": "remeasurement_binding_mismatch"}, None
+    original, received = json.loads(admission["original"]), json.loads(admission["encoded"])
     encoded, _, measured = make(db, profile, original)
     recorded = {r["axis"]: {name: r[name] for name in ("signed_error", "magnitude", "unit")}
                 for r in db.execute("SELECT * FROM assessment_axes WHERE review_case=?", (case["id"],))}
-    check(encoded == expected and measured == recorded, "witness_roundtrip_inconsistent")
-    return "review_accepted", {"mode": "witness_roundtrip", "encoded": encoded,
-                                "reconstructed_hash": digest(original), "seal": seal}, (witness,seal)
+    check(digest(original) == job["original_hash"] and digest(received) == job["encoded_hash"]
+          and encoded == received and measured == recorded, "remeasurement_roundtrip_inconsistent")
+    return "review_accepted", {"mode": "remeasurement_roundtrip", "encoded": encoded,
+                               "reconstructed_hash": digest(original), "seal": admission["seal"],
+                               "request": request, "instrument": admission["instrument"]}, (None, admission["seal"])
 
 
 def decide(db, data):
-    fields(data, ("case", "actor"), ("witness",))
+    fields(data, ("case", "actor"), ("witness", "remeasurement"))
     name, actor = (text(data[key], key) for key in ("case", "actor"))
     witness = text(data["witness"], "witness") if "witness" in data else None
+    remeasurement = text(data["remeasurement"], "remeasurement") if "remeasurement" in data else None
     case = row(db, "SELECT * FROM review_cases WHERE id=?", (name,), "unknown_review_case")
     policy = row(db, "SELECT * FROM policies WHERE id=?", (case["policy"],))
     check(policy["reviewer"] == actor, "review_authority_required")
@@ -111,7 +149,7 @@ def decide(db, data):
     if exceeded:
         verdict, detail = "review_rejected", {"reason": "loss_budget_exceeded", "exceeded": exceeded}
     elif case["risk"] == "high":
-        verdict, detail, proof = high_risk(db, case, policy, witness)
+        verdict, detail, proof = high_risk(db, case, policy, witness, remeasurement)
     else:
         verdict, detail = "review_accepted", {"mode": "bounded_loss"}
     number = db.execute("SELECT COUNT(*)+1 FROM verdicts WHERE review_case=?", (name,)).fetchone()[0]
