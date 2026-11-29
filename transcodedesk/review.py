@@ -2,7 +2,7 @@
 from fractions import Fraction
 import json
 
-from .codec import make, profile_for
+from .codec import ensure_deployment, make, physical_digest, profile_for, table_digest
 from .evidence import binding
 from .model import canonical, check, choice, digest, fields, integer, row, text
 from .wire import EPOCH_LIMIT, RISK, external_loss, rational
@@ -119,3 +119,34 @@ def decide(db, data):
     db.execute("INSERT INTO verdicts VALUES(?,?,?,?,?,?,?)", (name, number, verdict, actor, used_witness, seal, canonical(detail)))
     db.execute("UPDATE review_cases SET phase=? WHERE id=?", (verdict.removeprefix("review_"), name))
     return {"decision": verdict, "case": name, "assessment": number, **detail}
+
+
+def confirm(db, data):
+    """Receipt a deployment only when the maintenance contract holds the physical-object binding."""
+    fields(data, ("case", "actor"))
+    name, actor = (text(data[key], key) for key in ("case", "actor"))
+    case = row(db, "SELECT * FROM review_cases WHERE id=?", (name,), "unknown_review_case")
+    agreement = row(db, "SELECT * FROM policies WHERE id=?", (case["policy"],))
+    check(agreement["reviewer"] == actor, "review_authority_required")
+    check(case["phase"] == "accepted", "deployment_request_not_approved", phase=case["phase"])
+    ensure_deployment(db)
+    staged = db.execute("SELECT * FROM codec_updates WHERE update_id=?", (case["source_report"],)).fetchone()
+    check(staged is not None, "unknown_update")
+    check(staged["phase"] != "receipted", "deployment_already_receipted")
+    activation = db.execute("SELECT * FROM codec_activations WHERE profile=? AND update_id=?",
+                            (staged["profile"], staged["update_id"])).fetchone()
+    active = db.execute("SELECT * FROM codec_active WHERE profile=?", (staged["profile"],)).fetchone()
+    bound = (activation is not None and activation["contract"] == case["policy"]
+             and active is not None and active["version"] == activation["version"] and not active["receipted"]
+             and table_digest(db, staged["profile"], activation["version"]) == activation["table_digest"]
+             and physical_digest(db, staged["profile"]) in (None, activation["table_digest"]))
+    check(bound, "activation_unproven")
+    number = db.execute("SELECT COUNT(*)+1 FROM verdicts WHERE review_case=?", (name,)).fetchone()[0]
+    detail = {"mode": "physical_binding", "update": staged["update_id"],
+              "version": activation["version"], "table_digest": activation["table_digest"]}
+    db.execute("INSERT INTO verdicts VALUES(?,?,?,?,?,?,?)",
+               (name, number, "deployment_receipted", actor, None, activation["table_digest"], canonical(detail)))
+    db.execute("UPDATE codec_updates SET phase='receipted' WHERE profile=? AND update_id=?",
+               (staged["profile"], staged["update_id"]))
+    db.execute("UPDATE codec_active SET receipted=1 WHERE profile=?", (staged["profile"],))
+    return {"decision": "deployment_receipted", "case": name, **detail}
